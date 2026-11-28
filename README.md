@@ -38,6 +38,7 @@ A full-stack social networking platform built with Go (backend) and React (front
 - **Image Upload** — Upload up to 10 MB (jpg / png / gif / webp), validated via magic bytes
 - **Notifications** — In-app notifications for likes, comments, and replies
 - **Content Reporting** — Report posts or comments
+- **Admin Dashboard** — Content moderation (resolve reports, delete posts/comments), user management (ban / restrict / delete), and admin role promotion (`admin` / `super_admin`)
 - **Rate Limiting** — IP-based Redis counter (60 req/min global; 10 req/min upload)
 - **Recommended Users** — Cached user recommendations (Redis, 10-minute TTL)
 - **i18n** — English / Chinese UI with a language toggle (context + translation table)
@@ -68,7 +69,7 @@ A full-stack social networking platform built with Go (backend) and React (front
 | Language       | TypeScript 5.9               |
 | Routing        | React Router v7              |
 | Build Tool     | Vite 7                       |
-| Styling        | Vanilla CSS (no UI framework)|
+| Styling        | Vanilla CSS + React inline styles (no UI framework)|
 
 ### Infrastructure
 
@@ -126,9 +127,10 @@ PostgreSQL / Redis
 
 ```
 /
-├── docker-compose.yml          # 4 services: frontend, app, postgres, redis
-├── .env                        # Secrets: JWT_SECRET, Gmail, BASE_URL
-├── init.sql                    # DB schema, indexes, views, triggers
+├── docker-compose.yml          # 4 core services + optional mcp profile
+├── .env.example                # Environment variable template
+├── .env                        # Local config (copied from .env.example)
+├── init.sql                    # Base DB schema, indexes, views, triggers
 │
 ├── backend/
 │   ├── Dockerfile              # Multi-stage: golang:1.25-alpine → alpine:3.21
@@ -275,6 +277,22 @@ Full user documentation lives at the docs site: **http://118.178.189.111:8083/bl
 | `GET`  | `/api/notifications/unread-count`  | Get unread count          |
 | `POST` | `/api/notifications/read-all`      | Mark all as read          |
 
+#### Admin (requires `admin` / `super_admin` role)
+| Method   | Path                              | Description                                    |
+|----------|-----------------------------------|------------------------------------------------|
+| `GET`    | `/api/admin/reports`              | List content reports (`status`, `limit`, `offset`) |
+| `POST`   | `/api/admin/reports/:id/resolve`  | Resolve a report (`remove` / `dismiss`)        |
+| `GET`    | `/api/admin/users`                | List / search users (`query`, `role`)          |
+| `POST`   | `/api/admin/users/:id/ban`        | Ban a user (blocks login)                      |
+| `POST`   | `/api/admin/users/:id/unban`      | Unban a user                                   |
+| `POST`   | `/api/admin/users/:id/restrict`   | Restrict a user from posting / commenting      |
+| `POST`   | `/api/admin/users/:id/unrestrict` | Remove posting restriction                     |
+| `DELETE` | `/api/admin/users/:id`            | Permanently delete a user                      |
+| `DELETE` | `/api/admin/posts/:id`            | Delete any post (moderation)                   |
+| `DELETE` | `/api/admin/comments/:id`         | Delete any comment (moderation)                |
+| `POST`   | `/api/admin/users/:id/promote`    | Promote user to `admin` (`super_admin` only)   |
+| `POST`   | `/api/admin/users/:id/demote`     | Demote `admin` to `user` (`super_admin` only)  |
+
 ---
 
 ## Getting Started
@@ -282,7 +300,7 @@ Full user documentation lives at the docs site: **http://118.178.189.111:8083/bl
 ### Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/) and Docker Compose
-- A Gmail account with an [App Password](https://support.google.com/accounts/answer/185833) enabled
+- *(Optional)* A Gmail account with an [App Password](https://support.google.com/accounts/answer/185833) enabled — only required for password-reset / change-password OTP emails
 
 ### 1. Clone the Repository
 
@@ -293,35 +311,51 @@ cd bluenote
 
 ### 2. Configure Environment Variables
 
-Create a `.env` file in the project root:
+Copy the template and edit `.env` in the project root:
+
+```bash
+cp .env.example .env
+```
+
+Minimal `.env`:
 
 ```env
 JWT_SECRET=your-secret-key-here
-GMAIL_FROM=your-email@gmail.com
-GMAIL_PASSWORD=your-app-specific-password
-BASE_URL=http://your-server-ip-or-domain
+BASE_URL=http://localhost
+
+# Optional: promote a registered user to super_admin on startup
+# ADMIN_EMAIL=admin@example.com
+
+# Optional: only required for password reset / password change OTP emails
+GMAIL_FROM=
+GMAIL_PASSWORD=
 ```
 
-> **Note:** `DATABASE_URL` and `REDIS_ADDR` are injected automatically by `docker-compose.yml`.
+> **Note:** `DATABASE_URL` and `REDIS_ADDR` are injected automatically by `docker-compose.yml`. If you change `FRONTEND_PORT` (e.g. `8082`), make sure `BASE_URL` includes that port (e.g. `http://your-server-ip:8082`).
 
 ### 3. Start the Services
 
 ```bash
+# Core stack (4 containers: frontend, app, postgres, redis)
 docker compose up --build -d
+
+# Core stack + MCP server (adds bluenote-mcp on port 8084)
+docker compose --profile mcp up --build -d
 ```
 
-This starts 4 containers:
+Containers started:
 
-| Container  | Description                                     | Port       |
-|------------|-------------------------------------------------|------------|
-| `frontend` | Nginx serving React SPA                         | `80` (public) |
-| `app`      | Go backend                                      | `8080` (internal) |
-| `postgres` | PostgreSQL 15 (data persisted in `pgdata`)      | internal   |
-| `redis`    | Redis 7 (data persisted in `redisdata`)         | internal   |
+| Container      | Description                                     | Port                           |
+|----------------|-------------------------------------------------|--------------------------------|
+| `frontend`     | Nginx serving React SPA                         | `${FRONTEND_PORT:-80}` (public)|
+| `app`          | Go backend                                      | `127.0.0.1:8080` (internal)    |
+| `postgresql`   | PostgreSQL 15 (data persisted in `pgdata`)      | internal                       |
+| `redis`        | Redis 7 (data persisted in `redisdata`)         | internal                       |
+| `bluenote-mcp` | *(Optional, `--profile mcp`)* MCP HTTP server   | `${MCP_PORT:-8084}`            |
 
 ### 4. Open the App
 
-Navigate to `http://localhost`.
+Navigate to `http://localhost` (or `http://localhost:<FRONTEND_PORT>`).
 
 ### Useful Commands
 
@@ -332,11 +366,11 @@ docker compose logs -f
 # View logs for a specific service
 docker compose logs -f app
 
-# Stop all services
-docker compose down
+# Stop all services (include --profile mcp if MCP is running)
+docker compose --profile mcp down
 
 # Stop and remove volumes (resets all data)
-docker compose down -v
+docker compose --profile mcp down -v
 
 # Rebuild a single service after code changes
 docker compose up --build app -d
@@ -346,15 +380,24 @@ docker compose up --build app -d
 
 ## Environment Variables
 
-| Variable          | Required | Description                                                             |
-|-------------------|----------|-------------------------------------------------------------------------|
-| `JWT_SECRET`      | Yes      | Secret key for HS256 JWT signing                                        |
-| `GMAIL_FROM`      | Yes      | Gmail address used to send OTP emails                                   |
-| `GMAIL_PASSWORD`  | Yes      | Gmail App Password (not your regular password)                          |
-| `BASE_URL`        | Yes      | URL prefix for uploaded images (local deployment: `http://localhost`)   |
-| `DATABASE_URL`    | Auto     | Set by docker-compose; PostgreSQL connection string                     |
-| `REDIS_ADDR`      | Auto     | Set by docker-compose; Redis address (`redis:6379`)                     |
-| `UPLOAD_DIR`      | Optional | Upload directory path (defaults to `./uploads`)                         |
+| Variable            | Required | Description                                                                                 |
+|---------------------|----------|---------------------------------------------------------------------------------------------|
+| `JWT_SECRET`        | Yes      | Secret key for HS256 JWT signing                                                            |
+| `BASE_URL`          | Yes      | URL prefix for uploaded images (e.g. `http://localhost` or `http://your-ip:8082`)           |
+| `GMAIL_FROM`        | Optional | Gmail address used to send password-reset / change-password OTP emails                      |
+| `GMAIL_PASSWORD`    | Optional | Gmail App Password (not your regular login password)                                        |
+| `ADMIN_EMAIL`       | Optional | Email of a registered user to promote to `super_admin` on backend startup                   |
+| `FRONTEND_PORT`     | Optional | Host port mapped to Nginx (defaults to `80`)                                                |
+| `MCP_PORT`          | Optional | Host port mapped to `bluenote-mcp` when using `--profile mcp` (defaults to `8084`)          |
+| `POSTGRES_USER`     | Optional | PostgreSQL username (defaults to `admin`)                                                   |
+| `POSTGRES_PASSWORD` | Optional | PostgreSQL password (defaults to `admin`)                                                   |
+| `POSTGRES_DB`       | Optional | PostgreSQL database name (defaults to `postgres`)                                           |
+| `UPLOAD_DIR`        | Optional | Upload directory path (defaults to `./uploads`)                                             |
+| `GOPROXY`           | Optional | Build arg for Go module proxy (e.g. `https://goproxy.cn,direct`)                            |
+| `ALPINE_MIRROR`     | Optional | Build arg for Alpine apk mirror host (e.g. `mirrors.aliyun.com`)                            |
+| `NPM_REGISTRY`      | Optional | Build arg for npm registry mirror (e.g. `https://registry.npmmirror.com`)                   |
+| `DATABASE_URL`      | Auto     | Set by `docker-compose.yml`; PostgreSQL connection string                                   |
+| `REDIS_ADDR`        | Auto     | Set by `docker-compose.yml`; Redis address (`redis:6379`)                                   |
 
 ---
 
@@ -377,31 +420,36 @@ docker compose up --build app -d
 ### Docker Image Details
 
 **Backend** (`backend/Dockerfile`)
-- Build stage: `golang:1.25-alpine` — compiles with `CGO_ENABLED=0` for a fully static binary
-- Runtime stage: `alpine:3.21` with `ca-certificates` and `tzdata`
+- Build stage: `golang:1.25-alpine` — compiles with `CGO_ENABLED=0` for a fully static binary (supports `GOPROXY` build arg)
+- Runtime stage: `alpine:3.21` with `ca-certificates`, `tzdata`, and `GIN_MODE=release` (supports `ALPINE_MIRROR` build arg)
 - Binary size minimized with `-ldflags="-s -w"`
 
 **Frontend** (`frontend/Dockerfile`)
-- Build stage: `node:22-alpine` — runs `npm ci` then `npm run build`
+- Build stage: `node:22-alpine` — runs `npm ci` then `npm run build` (supports `NPM_REGISTRY` build arg)
 - Runtime stage: `nginx:alpine` — serves static assets, proxies `/api/*` and `/uploads/*` to the backend
 
-> This project currently runs locally only — see [部署指南.md](部署指南.md) for setup. If you deploy it publicly later, set a strong `JWT_SECRET`, tighten CORS, point `BASE_URL` at your domain/IP, add SSL/TLS, and back up the `uploads` volume.
+**MCP Server** (`mcp/Dockerfile`)
+- Build & runtime stage: `node:22-alpine` — compiles TypeScript and serves Streamable HTTP on port `8084` (supports `NPM_REGISTRY` build arg)
+
+> See [部署指南.md](部署指南.md) for a step-by-step Chinese deployment guide. If you deploy publicly, set a strong `JWT_SECRET`, change default PostgreSQL credentials, tighten CORS, point `BASE_URL` at your domain/IP, add SSL/TLS, and back up the `uploads` volume.
 
 ---
 
 ## Frontend Pages
 
-| Route             | Page             | Auth Required |
-|-------------------|------------------|:---:|
-| `/`               | Login            | No  |
-| `/register`       | Register         | No  |
-| `/forgot-password`| Forgot Password  | No  |
-| `/reset-password` | Reset Password   | No  |
-| `/home`           | Home Feed        | Yes |
-| `/users/:id`      | User Profile     | Yes |
-| `/profile/edit`   | Edit Profile     | Yes |
-| `/search`         | Search           | Yes |
-| `/tags/:name`     | Posts by Tag     | Yes |
+| Route              | Page             | Auth Required |
+|--------------------|------------------|:---:|
+| `/`                | Login            | No  |
+| `/register`        | Register         | No  |
+| `/forgot-password` | Forgot Password  | No  |
+| `/reset-password`  | Reset Password   | No  |
+| `/home`            | Home Feed        | Yes |
+| `/users/:id`       | User Profile     | Yes |
+| `/profile/edit`    | Edit Profile     | Yes |
+| `/search`          | Search           | Yes |
+| `/tags/:name`      | Posts by Tag     | Yes |
+| `/settings`        | Account Settings | Yes |
+| `/admin`           | Admin Dashboard  | Admin |
 
 ---
 

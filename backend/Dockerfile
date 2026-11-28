@@ -5,7 +5,8 @@ FROM golang:1.25-alpine AS builder
 
 WORKDIR /app
 
-ENV GOPROXY=https://proxy.golang.org,direct
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 
 # 优先复制依赖文件，利用 Docker 层缓存
 # 只要 go.mod/go.sum 不变，依赖层就不会重新下载
@@ -23,9 +24,16 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o server .
 # ========================
 FROM alpine:3.21
 
+ARG ALPINE_MIRROR=
+
 # ca-certificates：HTTPS 请求（Gmail SMTP）
 # tzdata：时区支持
-RUN apk --no-cache add ca-certificates tzdata
+RUN if [ -n "$ALPINE_MIRROR" ]; then \
+      sed -i "s/dl-cdn.alpinelinux.org/${ALPINE_MIRROR}/g" /etc/apk/repositories; \
+    fi && \
+    apk --no-cache add ca-certificates tzdata
+
+ENV GIN_MODE=release
 
 WORKDIR /app
 

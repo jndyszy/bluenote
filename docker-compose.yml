@@ -1,41 +1,49 @@
 # ============================================================
 # docker-compose.yml — BlueNote（小蓝书）全栈部署
-# 环境：本地开发机（Docker Desktop / Docker Engine）
+# 环境：本地开发机 / Linux 服务器（Docker Engine + Docker Compose）
 #
 # 服务：
-#   frontend   — React/Vue SPA (Nginx, port 80)
-#   app        — Go 后端 (port 8080，仅内网)
+#   frontend   — React SPA (Nginx, 默认端口 80，可通过 FRONTEND_PORT 覆盖)
+#   app        — Go 后端 (127.0.0.1:8080，由 Nginx 反代)
 #   postgres   — PostgreSQL 15 (仅内网)
 #   redis      — Redis 7 (仅内网)
+#   mcp        — MCP Server (可选，使用 --profile mcp 启动，默认端口 8084)
 #
 # 目录结构（与本文件同级）：
 #   docker-compose.yml
-#   .env                      ← 后端环境变量
+#   .env                      ← 环境变量（参考 .env.example）
 #   init.sql                  ← 数据库初始化脚本
 #   frontend/
 #     ├── Dockerfile
 #     ├── nginx.conf
-#     └── ...（前端源码）
+#     └── my-app/             ← 前端源码 (package.json, src/ ...)
 #   backend/
 #     ├── Dockerfile
-#     ├── go.mod / go.sum
-#     └── ...（后端源码）
+#     └── my-backend/         ← 后端源码 (go.mod, go.sum, main.go ...)
+#   mcp/
+#     ├── Dockerfile
+#     └── src/                ← MCP 服务源码
 #
-# 首次部署：
-#   docker compose up -d --build
+# 首次部署（仅主站）：
+#   cp .env.example .env && docker compose up -d --build
+#
+# 同时启动 MCP 服务：
+#   docker compose --profile mcp up -d --build
 # ============================================================
 
 services:
 
-  # ── Frontend — React/Vue SPA served by Nginx ────────────────
+  # ── Frontend — React SPA served by Nginx ────────────────────
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: frontend
     restart: unless-stopped
     ports:
-      - "80:80"               # 公网 HTTP 入口
+      - "${FRONTEND_PORT:-80}:80"
     depends_on:
       - app
 
@@ -44,14 +52,17 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+        ALPINE_MIRROR: ${ALPINE_MIRROR:-}
     container_name: app
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8080:8080" # 仅内网，由 Nginx 反代访问
+      - "127.0.0.1:8080:8080" # 仅本机/容器内网，由 Nginx 反代访问
     env_file:
       - .env
     environment:
-      DATABASE_URL: host=postgres user=admin password=admin dbname=postgres port=5432 sslmode=disable TimeZone=UTC
+      DATABASE_URL: host=postgres user=${POSTGRES_USER:-admin} password=${POSTGRES_PASSWORD:-admin} dbname=${POSTGRES_DB:-postgres} port=5432 sslmode=disable TimeZone=UTC
       REDIS_ADDR:   redis:6379
     volumes:
       - uploads:/app/uploads
@@ -61,22 +72,21 @@ services:
       redis:
         condition: service_healthy
 
-
   # ── PostgreSQL 15 ────────────────────────────────────────────
   postgres:
     image: postgres:15-alpine
     container_name: postgresql
     restart: unless-stopped
     environment:
-      POSTGRES_USER:     admin
-      POSTGRES_PASSWORD: admin
-      POSTGRES_DB:       postgres
+      POSTGRES_USER:     ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_DB:       ${POSTGRES_DB:-postgres}
       TZ:                Asia/Shanghai
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U admin -d postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-admin} -d ${POSTGRES_DB:-postgres}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -93,6 +103,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # ── MCP Server (optional: docker compose --profile mcp up -d) ─
+  mcp:
+    profiles: ["mcp"]
+    build:
+      context: ./mcp
+      dockerfile: Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    container_name: bluenote-mcp
+    restart: unless-stopped
+    ports:
+      - "${MCP_PORT:-8084}:8084"
+    environment:
+      BLUENOTE_API_BASE: http://app:8080
+      PORT: 8084
+      MCP_PATH: /mcp
+    depends_on:
+      - app
 
 volumes:
   pgdata:

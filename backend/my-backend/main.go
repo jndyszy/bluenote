@@ -6,7 +6,7 @@ import (
 )
 
 func main() {
-	// 初始化 PostgreSQL（AutoMigrate + 触发器 + 视图）
+	// 初始化 PostgreSQL（增量 Schema 迁移 + 触发器 + 视图 + 管理员引导）
 	conf.InitDB()
 
 	// 初始化 Redis

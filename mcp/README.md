@@ -9,7 +9,7 @@
 An [MCP](https://modelcontextprotocol.io) server that wraps the BlueNote REST API as tools, so an AI assistant (e.g. Claude) can operate the platform — read the feed, search, post, comment, like, and more.
 
 - **Transport:** Streamable HTTP (stateless — a fresh server/transport per request)
-- **Stack:** TypeScript + `@modelcontextprotocol/sdk`, Node 24
+- **Stack:** TypeScript + `@modelcontextprotocol/sdk`, Node 22
 - **Auth:** call `login` to get a JWT, then pass that `token` to the other tools. Nothing is stored server-side and no credentials are hard-coded.
 
 ### Tools
@@ -51,12 +51,22 @@ These require an **admin / super_admin** account. The restriction is enforced se
 
 ### Run with Docker
 
+**Option 1: via root `docker-compose.yml` (recommended)**
+
+```bash
+# Run from the repository root
+docker compose --profile mcp up -d --build
+```
+
+**Option 2: standalone container**
+
 ```bash
 docker build -t bluenote-mcp:latest .
 
 # Join the BlueNote compose network so it can reach the backend at app:8080
+# Default network name is <project-dir>_default (usually bluenote_default; check via `docker network ls`)
 docker run -d --name bluenote-mcp --restart unless-stopped \
-  --network bluenote-main_default \
+  --network bluenote_default \
   -e BLUENOTE_API_BASE=http://app:8080 \
   -e PORT=8084 \
   -p 8084:8084 \
@@ -92,7 +102,7 @@ For stdio-only clients, bridge with: `npx mcp-remote http://YOUR_HOST:8084/mcp`
 一个 [MCP](https://modelcontextprotocol.io) 服务,把 BlueNote 的 REST API 封装成工具,让 AI 助手(如 Claude)能直接操作这个平台——看信息流、搜索、发帖、评论、点赞等。
 
 - **传输:** Streamable HTTP(无状态,每个请求新建 server/transport)
-- **技术栈:** TypeScript + `@modelcontextprotocol/sdk`,Node 24
+- **技术栈:** TypeScript + `@modelcontextprotocol/sdk`,Node 22
 - **鉴权:** 先调 `login` 拿 JWT,之后的工具带上这个 `token`。服务端不存任何状态,也不硬编码账号密码。
 
 ### 工具列表
@@ -134,12 +144,22 @@ For stdio-only clients, bridge with: `npx mcp-remote http://YOUR_HOST:8084/mcp`
 
 ### 用 Docker 运行
 
+**方式一:通过根目录 `docker-compose.yml`(推荐)**
+
+```bash
+# 在仓库根目录执行
+docker compose --profile mcp up -d --build
+```
+
+**方式二:单独启动容器**
+
 ```bash
 docker build -t bluenote-mcp:latest .
 
 # 接入 BlueNote 的 compose 网络,以便通过 app:8080 访问后端
+# 默认网络名为 <项目目录名>_default(通常为 bluenote_default,可用 `docker network ls` 确认)
 docker run -d --name bluenote-mcp --restart unless-stopped \
-  --network bluenote-main_default \
+  --network bluenote_default \
   -e BLUENOTE_API_BASE=http://app:8080 \
   -e PORT=8084 \
   -p 8084:8084 \

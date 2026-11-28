@@ -38,6 +38,7 @@
 - **图片上传** — 最大 10 MB(jpg / png / gif / webp),通过魔数(magic bytes)校验
 - **通知** — 点赞、评论、回复的站内通知
 - **内容举报** — 举报帖子或评论
+- **管理后台** — 举报审核（下架/驳回）、用户管理（封禁/限制发帖/删除）与管理员任免（`admin` / `super_admin`）
 - **限流** — 基于 IP 的 Redis 计数器(全局 60 次/分钟;上传 10 次/分钟)
 - **推荐用户** — 缓存的用户推荐(Redis,10 分钟 TTL)
 - **国际化(i18n)** — 中 / 英双语界面,带语言切换(上下文 + 翻译表)
@@ -68,7 +69,7 @@
 | 语言       | TypeScript 5.9               |
 | 路由       | React Router v7              |
 | 构建工具   | Vite 7                       |
-| 样式       | 原生 CSS(无 UI 框架)        |
+| 样式       | 原生 CSS + React 行内样式(无 UI 框架) |
 
 ### 基础设施
 
@@ -126,9 +127,10 @@ PostgreSQL / Redis
 
 ```
 /
-├── docker-compose.yml          # 4 个服务:frontend、app、postgres、redis
-├── .env                        # 密钥:JWT_SECRET、Gmail、BASE_URL
-├── init.sql                    # 数据库表结构、索引、视图、触发器
+├── docker-compose.yml          # 4 个核心服务 + 可选 mcp profile
+├── .env.example                # 环境变量模板
+├── .env                        # 本地配置(从 .env.example 复制)
+├── init.sql                    # 基础数据库表结构、索引、视图、触发器
 │
 ├── backend/
 │   ├── Dockerfile              # 多阶段:golang:1.25-alpine → alpine:3.21
@@ -275,6 +277,22 @@ PostgreSQL / Redis
 | `GET`  | `/api/notifications/unread-count`  | 获取未读数量       |
 | `POST` | `/api/notifications/read-all`      | 全部标记为已读     |
 
+#### 管理后台(需 `admin` / `super_admin` 角色)
+| 方法     | 路径                              | 说明                                      |
+|----------|-----------------------------------|-------------------------------------------|
+| `GET`    | `/api/admin/reports`              | 获取举报列表(`status`、`limit`、`offset`) |
+| `POST`   | `/api/admin/reports/:id/resolve`  | 处理举报(`remove` 下架 / `dismiss` 驳回)  |
+| `GET`    | `/api/admin/users`                | 查询/搜索用户(`query`、`role`)            |
+| `POST`   | `/api/admin/users/:id/ban`        | 封禁用户(禁止登录)                        |
+| `POST`   | `/api/admin/users/:id/unban`      | 解除封禁                                  |
+| `POST`   | `/api/admin/users/:id/restrict`   | 限制发帖与评论                            |
+| `POST`   | `/api/admin/users/:id/unrestrict` | 解除发帖限制                              |
+| `DELETE` | `/api/admin/users/:id`            | 永久删除用户                              |
+| `DELETE` | `/api/admin/posts/:id`            | 删除任意帖子(内容审核)                    |
+| `DELETE` | `/api/admin/comments/:id`         | 删除任意评论(内容审核)                    |
+| `POST`   | `/api/admin/users/:id/promote`    | 提升为管理员(仅 `super_admin`)            |
+| `POST`   | `/api/admin/users/:id/demote`     | 撤销管理员(仅 `super_admin`)              |
+
 ---
 
 ## 快速开始
@@ -282,7 +300,7 @@ PostgreSQL / Redis
 ### 前置条件
 
 - [Docker](https://docs.docker.com/get-docker/) 与 Docker Compose
-- 一个已启用 [应用专用密码](https://support.google.com/accounts/answer/185833) 的 Gmail 账号
+- *(可选)* 一个已启用 [应用专用密码](https://support.google.com/accounts/answer/185833) 的 Gmail 账号 —— 仅用于发送忘记密码 / 修改密码的验证码邮件
 
 ### 1. 克隆仓库
 
@@ -293,35 +311,51 @@ cd bluenote
 
 ### 2. 配置环境变量
 
-在项目根目录创建 `.env` 文件:
+复制根目录模板并编辑 `.env` 文件:
+
+```bash
+cp .env.example .env
+```
+
+最小配置示例:
 
 ```env
 JWT_SECRET=your-secret-key-here
-GMAIL_FROM=your-email@gmail.com
-GMAIL_PASSWORD=your-app-specific-password
-BASE_URL=http://your-server-ip-or-domain
+BASE_URL=http://localhost
+
+# 可选:启动时将对应已注册邮箱提升为 super_admin
+# ADMIN_EMAIL=admin@example.com
+
+# 可选:仅忘记密码 / 修改密码发验证码邮件时需要
+GMAIL_FROM=
+GMAIL_PASSWORD=
 ```
 
-> **提示:** `DATABASE_URL` 与 `REDIS_ADDR` 由 `docker-compose.yml` 自动注入。
+> **提示:** `DATABASE_URL` 与 `REDIS_ADDR` 由 `docker-compose.yml` 自动注入。若通过 `FRONTEND_PORT` 修改了对外端口(例如 `8082`),请同步将 `BASE_URL` 改为带端口的地址(例如 `http://你的IP:8082`)。
 
 ### 3. 启动服务
 
 ```bash
+# 仅启动主站(4 个容器:frontend、app、postgresql、redis)
 docker compose up --build -d
+
+# 主站 + MCP 服务一起启动(额外启动 8084 端口的 bluenote-mcp)
+docker compose --profile mcp up --build -d
 ```
 
-将启动 4 个容器:
+容器说明:
 
-| 容器       | 说明                                         | 端口              |
-|------------|----------------------------------------------|-------------------|
-| `frontend` | Nginx 提供 React SPA                         | `80`(对外)      |
-| `app`      | Go 后端                                      | `8080`(内网)    |
-| `postgres` | PostgreSQL 15(数据持久化于 `pgdata`)        | 内网              |
-| `redis`    | Redis 7(数据持久化于 `redisdata`)           | 内网              |
+| 容器           | 说明                                         | 端口                       |
+|----------------|----------------------------------------------|----------------------------|
+| `frontend`     | Nginx 提供 React SPA                         | `${FRONTEND_PORT:-80}`(对外)|
+| `app`          | Go 后端                                      | `127.0.0.1:8080`(内网)     |
+| `postgresql`   | PostgreSQL 15(数据持久化于 `pgdata`)         | 内网                       |
+| `redis`        | Redis 7(数据持久化于 `redisdata`)            | 内网                       |
+| `bluenote-mcp` | *(可选,`--profile mcp`)* MCP HTTP 服务      | `${MCP_PORT:-8084}`        |
 
 ### 4. 打开应用
 
-访问 `http://localhost`。
+访问 `http://localhost`(或 `http://localhost:<FRONTEND_PORT>`)。
 
 ### 常用命令
 
@@ -332,11 +366,11 @@ docker compose logs -f
 # 查看指定服务日志
 docker compose logs -f app
 
-# 停止所有服务
-docker compose down
+# 停止所有服务(若启动了 MCP 请带上 --profile mcp)
+docker compose --profile mcp down
 
 # 停止并删除数据卷(清空所有数据)
-docker compose down -v
+docker compose --profile mcp down -v
 
 # 修改代码后重新构建单个服务
 docker compose up --build app -d
@@ -346,15 +380,24 @@ docker compose up --build app -d
 
 ## 环境变量
 
-| 变量              | 是否必填 | 说明                                                                 |
-|-------------------|----------|----------------------------------------------------------------------|
-| `JWT_SECRET`      | 是       | HS256 JWT 签名密钥                                                    |
-| `GMAIL_FROM`      | 是       | 用于发送 OTP 邮件的 Gmail 地址                                        |
-| `GMAIL_PASSWORD`  | 是       | Gmail 应用专用密码(不是常规登录密码)                                |
-| `BASE_URL`        | 是       | 上传图片的 URL 前缀(本地部署:`http://localhost`)                   |
-| `DATABASE_URL`    | 自动     | 由 docker-compose 设置;PostgreSQL 连接串                            |
-| `REDIS_ADDR`      | 自动     | 由 docker-compose 设置;Redis 地址(`redis:6379`)                   |
-| `UPLOAD_DIR`      | 可选     | 上传目录路径(默认 `./uploads`)                                     |
+| 变量                | 是否必填 | 说明                                                                       |
+|---------------------|----------|----------------------------------------------------------------------------|
+| `JWT_SECRET`        | 是       | HS256 JWT 签名密钥                                                         |
+| `BASE_URL`          | 是       | 上传图片的 URL 前缀(例如 `http://localhost` 或 `http://你的IP:8082`)       |
+| `GMAIL_FROM`        | 可选     | 用于发送忘记密码 / 修改密码 OTP 邮件的 Gmail 地址                          |
+| `GMAIL_PASSWORD`    | 可选     | Gmail 应用专用密码(不是常规登录密码)                                       |
+| `ADMIN_EMAIL`       | 可选     | 超级管理员引导邮箱,后端启动时自动将对应已注册用户提升为 `super_admin`      |
+| `FRONTEND_PORT`     | 可选     | 前端 Nginx 宿主机映射端口(默认 `80`)                                       |
+| `MCP_PORT`          | 可选     | 使用 `--profile mcp` 时 MCP 服务的宿主机端口(默认 `8084`)                  |
+| `POSTGRES_USER`     | 可选     | PostgreSQL 用户名(默认 `admin`)                                            |
+| `POSTGRES_PASSWORD` | 可选     | PostgreSQL 密码(默认 `admin`)                                              |
+| `POSTGRES_DB`       | 可选     | PostgreSQL 数据库名(默认 `postgres`)                                       |
+| `UPLOAD_DIR`        | 可选     | 上传目录路径(默认 `./uploads`)                                             |
+| `GOPROXY`           | 可选     | 构建参数:Go 模块代理(国内可填 `https://goproxy.cn,direct`)                 |
+| `ALPINE_MIRROR`     | 可选     | 构建参数:Alpine 软件源镜像域名(国内可填 `mirrors.aliyun.com`)              |
+| `NPM_REGISTRY`      | 可选     | 构建参数:npm 镜像源(国内可填 `https://registry.npmmirror.com`)             |
+| `DATABASE_URL`      | 自动     | 由 `docker-compose.yml` 设置;PostgreSQL 连接串                             |
+| `REDIS_ADDR`        | 自动     | 由 `docker-compose.yml` 设置;Redis 地址(`redis:6379`)                      |
 
 ---
 
@@ -377,31 +420,36 @@ docker compose up --build app -d
 ### Docker 镜像细节
 
 **后端**(`backend/Dockerfile`)
-- 构建阶段:`golang:1.25-alpine` —— 使用 `CGO_ENABLED=0` 编译为完全静态的二进制
-- 运行阶段:`alpine:3.21`,包含 `ca-certificates` 与 `tzdata`
+- 构建阶段:`golang:1.25-alpine` —— 使用 `CGO_ENABLED=0` 编译为完全静态的二进制(支持 `GOPROXY` 构建参数)
+- 运行阶段:`alpine:3.21`,包含 `ca-certificates`、`tzdata` 与 `GIN_MODE=release`(支持 `ALPINE_MIRROR` 构建参数)
 - 通过 `-ldflags="-s -w"` 压缩二进制体积
 
 **前端**(`frontend/Dockerfile`)
-- 构建阶段:`node:22-alpine` —— 执行 `npm ci` 后 `npm run build`
+- 构建阶段:`node:22-alpine` —— 执行 `npm ci` 后 `npm run build`(支持 `NPM_REGISTRY` 构建参数)
 - 运行阶段:`nginx:alpine` —— 提供静态资源,并将 `/api/*` 与 `/uploads/*` 代理到后端
 
-> 本项目目前仅在本地运行 —— 配置步骤见 [部署指南.md](部署指南.md)。若后续要公开部署,请设置强 `JWT_SECRET`、收紧 CORS、将 `BASE_URL` 指向你的域名/IP、启用 SSL/TLS,并备份 `uploads` 数据卷。
+**MCP 服务**(`mcp/Dockerfile`)
+- 构建与运行阶段:`node:22-alpine` —— 编译 TypeScript 并在 `8084` 端口提供 Streamable HTTP 服务(支持 `NPM_REGISTRY` 构建参数)
+
+> 完整中文部署与运维步骤见 [部署指南.md](部署指南.md)。若公开部署,请设置强 `JWT_SECRET`、修改默认 PostgreSQL 密码、收紧 CORS、将 `BASE_URL` 指向你的域名/IP、启用 SSL/TLS,并备份 `uploads` 数据卷。
 
 ---
 
 ## 前端页面
 
-| 路由              | 页面             | 是否需登录 |
-|-------------------|------------------|:---:|
-| `/`               | 登录             | 否  |
-| `/register`       | 注册             | 否  |
-| `/forgot-password`| 忘记密码         | 否  |
-| `/reset-password` | 重置密码         | 否  |
-| `/home`           | 首页信息流       | 是  |
-| `/users/:id`      | 用户主页         | 是  |
-| `/profile/edit`   | 编辑资料         | 是  |
-| `/search`         | 搜索             | 是  |
-| `/tags/:name`     | 标签帖子         | 是  |
+| 路由               | 页面             | 是否需登录 |
+|--------------------|------------------|:---:|
+| `/`                | 登录             | 否  |
+| `/register`        | 注册             | 否  |
+| `/forgot-password` | 忘记密码         | 否  |
+| `/reset-password`  | 重置密码         | 否  |
+| `/home`            | 首页信息流       | 是  |
+| `/users/:id`       | 用户主页         | 是  |
+| `/profile/edit`    | 编辑资料         | 是  |
+| `/search`          | 搜索             | 是  |
+| `/tags/:name`      | 标签帖子         | 是  |
+| `/settings`        | 账号设置         | 是  |
+| `/admin`           | 管理后台         | 管理员 |
 
 ---
 
